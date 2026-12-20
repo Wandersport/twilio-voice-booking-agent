@@ -59,9 +59,22 @@ SQLite persists a request and its outbox record in the same transaction. Each ca
 
 ## n8n
 
-Import n8n-voice-booking-workflow.json into a version supporting Data Tables. Create a Data Table named voice_requests with three string columns named requestKey, status and payload. Select this table in every Data Table node. Configure a Header Auth credential on Webhook using Authorization as the header and the configured CRM bearer value. Set the Service Area If ZIP list to match SERVICE_ZIPS. Activate and use the production webhook URL for CRM_URL.
+Import `n8n-voice-booking-workflow.json` into n8n with the built-in PostgreSQL node. This edition replaces Data Tables with an atomic queue. Before cutover, pause deliveries and migrate existing request keys or drain the previous retry window. In a separate application database, create the queue once:
 
-Dedupe filters previously stored keys. Service Area If routes in-area routine bookings to Booking Log and all other outcomes to Alert, both persistent upserts. Alert is a human review inbox. Error Trigger writes execution IDs to the same table as workflow-error records when configured as an error workflow in n8n settings. Use a dedicated authenticated n8n instance and serialize executions for this workflow to avoid races between existence checks and upserts. Keep historical keys until your retry window closes.
+```sql
+CREATE TABLE public.voice_requests (
+  request_key text PRIMARY KEY,
+  status text NOT NULL CHECK (status IN ('booking', 'human-review', 'workflow-error')),
+  details jsonb NOT NULL,
+  received_at timestamptz NOT NULL DEFAULT now()
+);
+```
+
+Bind all three PostgreSQL nodes to a restricted role with INSERT and SELECT on this table and a two second statement timeout. Replace the Webhook credential with Header Auth using `Authorization` and `Bearer ` followed by your CRM_TOKEN. Match the Service Area If ZIP list to SERVICE_ZIPS. In workflow settings select this workflow as its own error handler. Test in isolation before activating and setting CRM_URL to the production webhook.
+
+The body key must match both the call ID plus `:request` and the Idempotency-Key header. Invalid requests return 400. Each valid delivery attempts one parameterized insert. The primary key preserves the first result even under concurrent replay. Both new and duplicate requests return the same minimal 200 receipt. A database error returns 503 for retry by the sender. Review the human-review queue separately. Unexpected workflow failures use the Error Trigger, not the handled HTTP errors.
+
+The queue omits phone numbers, transcripts and summary text. Resolve the call ID only in the protected source. Restrict access to both systems, retain keys until retries have expired, then purge rows under your retention policy. The export disables execution history. Verify host logging and pruning independently.
 
 ## Limitations
 

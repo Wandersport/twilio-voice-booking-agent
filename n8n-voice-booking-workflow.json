@@ -9,41 +9,36 @@
         "httpMethod": "POST",
         "path": "voice-booking",
         "authentication": "headerAuth",
-        "responseMode": "lastNode"
+        "responseMode": "responseNode",
+        "options": {}
       },
       "position": [
         0,
         0
       ],
-      "id": "98d0fbb2-0870-4733-bd36-0ca4e9d7a0b5"
+      "id": "98d0fbb2-0870-4733-bd36-0ca4e9d7a0b5",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_HEADER_AUTH_ID",
+          "name": "Voice CRM Header Auth"
+        }
+      }
     },
     {
-      "name": "Dedupe",
-      "type": "n8n-nodes-base.dataTable",
-      "typeVersion": 1.1,
-      "parameters": {
-        "resource": "row",
-        "operation": "rowNotExists",
-        "dataTableId": {
-          "__rl": true,
-          "mode": "name",
-          "value": "voice_requests"
-        },
-        "filters": {
-          "conditions": [
-            {
-              "keyName": "requestKey",
-              "condition": "eq",
-              "keyValue": "={{ $('Webhook').item.json.body.idempotencyKey }}"
-            }
-          ]
-        }
-      },
+      "id": "08dc5e71-e8da-4926-9242-4e61f17fdb8e",
+      "name": "Validate request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
       "position": [
         240,
         0
       ],
-      "id": "75b8004e-68e9-46e6-b9a6-477064e75067"
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const {body: b, headers} = $json;\nconst fail = () => { throw new Error('Invalid voice request'); };\nif (!b || typeof b.callSid !== 'string' || !/^CA[a-fA-F0-9]{32}$/.test(b.callSid) ||\n    b.idempotencyKey !== b.callSid + ':request' || headers?.['idempotency-key'] !== b.idempotencyKey ||\n    b.stage !== 'done' || !['en','es'].includes(b.language)) fail();\nconst {service, zip, language, priority, slot, consent, reason, outcome} = b;\nif (service !== undefined && !['home','dental'].includes(service)) fail();\nif (zip !== undefined && (typeof zip !== 'string' || !/^\\d{5}$/.test(zip))) fail();\nif (priority !== undefined && !['routine','urgent'].includes(priority)) fail();\nif (outcome === 'booking') {\n  if (!service || !zip || priority !== 'routine' || !['morning','afternoon'].includes(slot) ||\n      !['sms','whatsapp','none'].includes(consent) || reason !== undefined) fail();\n} else if (outcome !== 'alert' || !['human-request','urgent-review','outside-area'].includes(reason)) fail();\nconst details = {service, zip, language, priority};\nif (outcome === 'booking') Object.assign(details, {slot, consent});\nelse details.reason = reason;\nreturn {json: {requestKey: b.idempotencyKey, outcome, details}};"
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": false
     },
     {
       "name": "Service Area If",
@@ -60,7 +55,7 @@
           "conditions": [
             {
               "id": "3253a9b1-d661-44b8-b259-734b5b61bada",
-              "leftValue": "={{ $('Webhook').item.json.body.outcome === 'booking' && ['10001','10002'].includes($('Webhook').item.json.body.zip) }}",
+              "leftValue": "={{ $json.outcome === 'booking' && ['10001','10002'].includes($json.details.zip) }}",
               "rightValue": "",
               "operator": {
                 "type": "boolean",
@@ -80,136 +75,107 @@
       "id": "57be6c8b-f0ca-4490-94bf-f2cef20378a7"
     },
     {
+      "id": "de035cf4-6ef1-46c2-a231-977c5f04f036",
       "name": "Booking Log",
-      "type": "n8n-nodes-base.dataTable",
-      "typeVersion": 1.1,
-      "parameters": {
-        "resource": "row",
-        "operation": "upsert",
-        "dataTableId": {
-          "__rl": true,
-          "mode": "name",
-          "value": "voice_requests"
-        },
-        "filters": {
-          "conditions": [
-            {
-              "keyName": "requestKey",
-              "condition": "eq",
-              "keyValue": "={{ $('Webhook').item.json.body.idempotencyKey }}"
-            }
-          ]
-        },
-        "columns": {
-          "mappingMode": "defineBelow",
-          "value": {
-            "requestKey": "={{ $('Webhook').item.json.body.idempotencyKey }}",
-            "status": "booking",
-            "payload": "={{ JSON.stringify($('Webhook').item.json.body) }}"
-          },
-          "schema": [
-            {
-              "id": "requestKey",
-              "displayName": "requestKey",
-              "required": false,
-              "defaultMatch": false,
-              "display": true,
-              "type": "string",
-              "canBeUsedToMatch": true
-            },
-            {
-              "id": "status",
-              "displayName": "status",
-              "required": false,
-              "defaultMatch": false,
-              "display": true,
-              "type": "string",
-              "canBeUsedToMatch": true
-            },
-            {
-              "id": "payload",
-              "displayName": "payload",
-              "required": false,
-              "defaultMatch": false,
-              "display": true,
-              "type": "string",
-              "canBeUsedToMatch": true
-            }
-          ]
-        },
-        "options": {}
-      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
       "position": [
         720,
-        -100
+        -120
       ],
-      "id": "0df30fc2-7eb2-4013-b199-9a1c6bc7b7a5"
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH inserted AS (\n  INSERT INTO public.voice_requests (request_key, status, details)\n  VALUES ($1, $2, $3::jsonb)\n  ON CONFLICT (request_key) DO NOTHING RETURNING 1\n) SELECT EXISTS (SELECT 1 FROM inserted) AS created",
+        "options": {
+          "queryReplacement": "={{ [$json.requestKey, 'booking', JSON.stringify($json.details)] }}",
+          "connectionTimeout": 2
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_WITH_POSTGRES_ID",
+          "name": "Voice queue PostgreSQL"
+        }
+      },
+      "retryOnFail": false,
+      "onError": "continueErrorOutput"
     },
     {
+      "id": "31174c6c-267e-425c-ada6-f0139cfff2ad",
       "name": "Alert",
-      "type": "n8n-nodes-base.dataTable",
-      "typeVersion": 1.1,
-      "parameters": {
-        "resource": "row",
-        "operation": "upsert",
-        "dataTableId": {
-          "__rl": true,
-          "mode": "name",
-          "value": "voice_requests"
-        },
-        "filters": {
-          "conditions": [
-            {
-              "keyName": "requestKey",
-              "condition": "eq",
-              "keyValue": "={{ $('Webhook').item.json.body.idempotencyKey }}"
-            }
-          ]
-        },
-        "columns": {
-          "mappingMode": "defineBelow",
-          "value": {
-            "requestKey": "={{ $('Webhook').item.json.body.idempotencyKey }}",
-            "status": "human-review",
-            "payload": "={{ JSON.stringify($('Webhook').item.json.body) }}"
-          },
-          "schema": [
-            {
-              "id": "requestKey",
-              "displayName": "requestKey",
-              "required": false,
-              "defaultMatch": false,
-              "display": true,
-              "type": "string",
-              "canBeUsedToMatch": true
-            },
-            {
-              "id": "status",
-              "displayName": "status",
-              "required": false,
-              "defaultMatch": false,
-              "display": true,
-              "type": "string",
-              "canBeUsedToMatch": true
-            },
-            {
-              "id": "payload",
-              "displayName": "payload",
-              "required": false,
-              "defaultMatch": false,
-              "display": true,
-              "type": "string",
-              "canBeUsedToMatch": true
-            }
-          ]
-        },
-        "options": {}
-      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
       "position": [
         720,
         100
       ],
-      "id": "f44d6be8-55a8-45bd-8efc-9ae05be19eed"
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH inserted AS (\n  INSERT INTO public.voice_requests (request_key, status, details)\n  VALUES ($1, $2, $3::jsonb)\n  ON CONFLICT (request_key) DO NOTHING RETURNING 1\n) SELECT EXISTS (SELECT 1 FROM inserted) AS created",
+        "options": {
+          "queryReplacement": "={{ [$json.requestKey, 'human-review', JSON.stringify($json.details)] }}",
+          "connectionTimeout": 2
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_WITH_POSTGRES_ID",
+          "name": "Voice queue PostgreSQL"
+        }
+      },
+      "retryOnFail": false,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "2b87de35-e049-4aab-8773-3a819d3e97c3",
+      "name": "Accepted",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1000,
+        -100
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{\"accepted\":true}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "90d6b794-2b9d-4bb8-b533-b8e5d017bbd0",
+      "name": "Invalid request",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        480,
+        300
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{\"accepted\":false}",
+        "options": {
+          "responseCode": 400
+        }
+      }
+    },
+    {
+      "id": "8e51dc1f-6c1d-44ee-8d3e-f04060091ba4",
+      "name": "Retry later",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1000,
+        220
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{\"accepted\":false}",
+        "options": {
+          "responseCode": 503
+        }
+      }
     },
     {
       "name": "Error Trigger",
@@ -218,75 +184,64 @@
       "parameters": {},
       "position": [
         0,
-        340
+        640
       ],
       "id": "daff7b1a-4950-448f-8d5f-fdf3f8b5c336"
     },
     {
+      "id": "3f844cb7-c2e6-4a8f-b483-7196632d0a41",
       "name": "Error Log",
-      "type": "n8n-nodes-base.dataTable",
-      "typeVersion": 1.1,
-      "parameters": {
-        "resource": "row",
-        "operation": "upsert",
-        "dataTableId": {
-          "__rl": true,
-          "mode": "name",
-          "value": "voice_requests"
-        },
-        "filters": {
-          "conditions": [
-            {
-              "keyName": "requestKey",
-              "condition": "eq",
-              "keyValue": "={{ 'error:' + $json.execution.id }}"
-            }
-          ]
-        },
-        "columns": {
-          "mappingMode": "defineBelow",
-          "value": {
-            "requestKey": "={{ 'error:' + $json.execution.id }}",
-            "status": "workflow-error",
-            "payload": "={{ JSON.stringify({executionId: $json.execution.id, workflow: $json.workflow.name}) }}"
-          },
-          "schema": [
-            {
-              "id": "requestKey",
-              "displayName": "requestKey",
-              "required": false,
-              "defaultMatch": false,
-              "display": true,
-              "type": "string",
-              "canBeUsedToMatch": true
-            },
-            {
-              "id": "status",
-              "displayName": "status",
-              "required": false,
-              "defaultMatch": false,
-              "display": true,
-              "type": "string",
-              "canBeUsedToMatch": true
-            },
-            {
-              "id": "payload",
-              "displayName": "payload",
-              "required": false,
-              "defaultMatch": false,
-              "display": true,
-              "type": "string",
-              "canBeUsedToMatch": true
-            }
-          ]
-        },
-        "options": {}
-      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
       "position": [
-        240,
-        340
+        260,
+        640
       ],
-      "id": "3523d9b6-c0bc-44ed-9f0a-47c83df7e7db"
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH inserted AS (\n  INSERT INTO public.voice_requests (request_key, status, details)\n  VALUES ($1, $2, $3::jsonb)\n  ON CONFLICT (request_key) DO NOTHING RETURNING 1\n) SELECT EXISTS (SELECT 1 FROM inserted) AS created",
+        "options": {
+          "queryReplacement": "={{ ['error:' + ($json.execution?.id ?? $execution.id), 'workflow-error', '{}'] }}",
+          "connectionTimeout": 2
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_WITH_POSTGRES_ID",
+          "name": "Voice queue PostgreSQL"
+        }
+      },
+      "retryOnFail": false,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "9045fcd8-846c-4710-a28d-4ddcea5d8e7b",
+      "name": "Log failed",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        520,
+        740
+      ],
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "Voice error log unavailable. Check database connectivity."
+      }
+    },
+    {
+      "id": "dac08425-9166-4190-bc4a-e021e5e1b6f8",
+      "name": "Setup",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -390
+      ],
+      "parameters": {
+        "width": 680,
+        "height": 260,
+        "content": "## Before activation\nBind Header Auth and PostgreSQL credentials, install the README table with its primary key and set service ZIPs. Select this workflow as its error handler. Do not retry writes inside n8n. The sender retries with the same key. The first accepted request wins, including simultaneous replays. Use the protected source to resolve call IDs. Retain keys through the retry window, then purge. Set a database statement timeout."
+      }
     }
   ],
   "connections": {
@@ -294,14 +249,14 @@
       "main": [
         [
           {
-            "node": "Dedupe",
+            "node": "Validate request",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Dedupe": {
+    "Validate request": {
       "main": [
         [
           {
@@ -309,14 +264,10 @@
             "type": "main",
             "index": 0
           }
-        ]
-      ]
-    },
-    "Error Trigger": {
-      "main": [
+        ],
         [
           {
-            "node": "Error Log",
+            "node": "Invalid request",
             "type": "main",
             "index": 0
           }
@@ -340,11 +291,75 @@
           }
         ]
       ]
+    },
+    "Booking Log": {
+      "main": [
+        [
+          {
+            "node": "Accepted",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Retry later",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert": {
+      "main": [
+        [
+          {
+            "node": "Accepted",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Retry later",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Error Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Log": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Log failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
   "active": false,
   "settings": {
-    "executionOrder": "v1"
+    "executionOrder": "v1",
+    "executionTimeout": 7,
+    "saveDataErrorExecution": "none",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false
   },
   "pinData": {}
 }
