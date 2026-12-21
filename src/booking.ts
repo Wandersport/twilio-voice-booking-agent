@@ -23,20 +23,31 @@ const questions: Record<Stage, [string, string]> = {
   done: ['Your request has been recorded. A person will confirm availability.', 'Su solicitud está registrada. Una persona confirmará la disponibilidad.']
 };
 export function question(b: Booking): string {
+  if (b.reason === 'after-hours-emergency') return b.language === 'en'
+    ? 'We are closed. If you are in immediate danger, contact local emergency services. Your request is recorded for human review.'
+    : 'Estamos cerrados. Si está en peligro inmediato, contacte a los servicios de emergencia locales. Su solicitud queda registrada para revisión.';
   if (b.outcome === 'alert') return b.language === 'en'
     ? 'Your request has been recorded for human review.'
     : 'Su solicitud está registrada para revisión por una persona.';
   return questions[b.stage][b.language === 'en' ? 0 : 1];
 }
-export function advance(b: Booking, input: string, area: Set<string>): Booking {
+export function advance(b: Booking, input: string, area: Set<string>, now = new Date()): Booking {
   const next = { ...b };
   const t = input.toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '').replace(/[.!?¿¡,]/g, '').trim();
-  if (/\b(hola|necesito|cita|hogar|dentista|rutina|manana|tarde|urgente|persona)\b/.test(t)) next.language = 'es';
-  else if (/\b(hello|home|dentist|routine|morning|afternoon|urgent|human)\b/.test(t)) next.language = 'en';
+  if (/\b(hola|necesito|cita|hogar|dentista|rutina|manana|tarde|urgente|persona|emergencia)\b/.test(t)) next.language = 'es';
+  else if (/\b(hello|home|dentist|routine|morning|afternoon|urgent|human|emergency)\b/.test(t)) next.language = 'en';
   if (/^(spanish|espanol|en espanol)$/.test(t)) { next.language = 'es'; return next; }
   if (/^(english|ingles|en ingles)$/.test(t)) { next.language = 'en'; return next; }
   if (b.stage === 'done') return next;
-  if (/\b(human|agent|person|humano|persona|operador|emergency|emergencia)\b/.test(t)) {
+  if (/\b(emergency|emergencia)\b/.test(t)) {
+    const local = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short',
+      hour: 'numeric', hourCycle: 'h23' }).formatToParts(now);
+    const hour = Number(local.find(part => part.type === 'hour')?.value);
+    const weekday = local.find(part => part.type === 'weekday')?.value;
+    const afterHours = weekday === 'Sat' || weekday === 'Sun' || hour < 9 || hour >= 17;
+    return { ...next, priority: 'urgent', stage: 'done', outcome: 'alert', reason: afterHours ? 'after-hours-emergency' : 'urgent-review' };
+  }
+  if (/\b(human|agent|person|humano|persona|operador)\b/.test(t)) {
     return { ...next, stage: 'done', outcome: 'alert', reason: 'human-request' };
   }
   if (/\b(urgent|urgente)\b/.test(t) && !/\b(not urgent|no es urgente|no urgente)\b/.test(t)) {
@@ -49,7 +60,9 @@ export function advance(b: Booking, input: string, area: Set<string>): Booking {
       if (next.service) next.stage = 'zip';
       break;
     case 'zip': {
-      const zip = t.match(/\b(?:\d\s*){4}\d\b/)?.[0].replace(/\s/g, '');
+      const zips = t.match(/\b(?:\d\s*){4}\d\b/g) ?? [];
+      if (zips.length > 1 || (zips.length === 1 && /\d/.test(t.replace(zips[0], '')))) return { ...next, stage: 'done', outcome: 'alert', reason: 'ambiguous-zip' };
+      const zip = zips[0]?.replace(/\s/g, '');
       if (!zip) break;
       next.zip = zip;
       if (!area.has(zip)) return { ...next, stage: 'done', outcome: 'alert', reason: 'outside-area' };

@@ -1,0 +1,26 @@
+services:
+  - type: web
+    name: voice-booking-agent
+    runtime: docker
+    plan: starter
+    numInstances: 1
+    healthCheckPath: /health
+    disk:
+      name: booking-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: DB_PATH
+        value: /data/booking.sqlite
+      - key: PORT
+        value: "3000"
+      - key: PUBLIC_URL
+        sync: false
+      - key: TWILIO_AUTH_TOKEN
+        sync: false
+      - key: RETRY_TOKEN
+        generateValue: true
+      - key: TRIGGER_TOKEN
+        generateValue: true
+      - key: ENABLE_REAL_DEMO_CALLS
+        value: "false"

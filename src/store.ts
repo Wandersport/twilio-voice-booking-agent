@@ -8,7 +8,28 @@ export class Store {
       CREATE TABLE IF NOT EXISTS calls (id TEXT PRIMARY KEY, body TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, body TEXT NOT NULL, status TEXT NOT NULL, attempts INTEGER DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS demo_triggers (id TEXT PRIMARY KEY, recipient TEXT NOT NULL, created INTEGER NOT NULL, status TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS demo_trigger_time ON demo_triggers(created);
       UPDATE outbox SET status='failed' WHERE status='sending';`);
+  }
+  reserveDemo(id: string, recipient: string, now = Date.now()) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.db.prepare('SELECT recipient,status FROM demo_triggers WHERE id=?').get(id);
+      let result: string;
+      if (row) result = row.recipient === recipient ? String(row.status) : 'conflict';
+      else if (Number(this.db.prepare('SELECT count(*) AS n FROM demo_triggers WHERE created>?').get(now - 3600000)!.n) >= 3 ||
+        Number(this.db.prepare('SELECT count(*) AS n FROM demo_triggers').get()!.n) >= 10000) result = 'limited';
+      else {
+        this.db.prepare("INSERT INTO demo_triggers VALUES (?,?,?,'reserved')").run(id, recipient, now);
+        result = 'new';
+      }
+      this.db.exec('COMMIT');
+      return result;
+    } catch (e) { this.db.exec('ROLLBACK'); throw e; }
+  }
+  finishDemo(id: string, status: 'dry-run' | 'accepted' | 'unknown') {
+    this.db.prepare("UPDATE demo_triggers SET status=? WHERE id=? AND status='reserved'").run(status, id);
   }
   get(id: string): Booking | undefined {
     const row = this.db.prepare('SELECT body FROM calls WHERE id=?').get(id);

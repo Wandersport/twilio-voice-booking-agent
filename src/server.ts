@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage } from 'node:http';
-import { timingSafeEqual, createHash, randomUUID } from 'node:crypto';
+import { timingSafeEqual, createHash, createHmac, randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import twilio from 'twilio';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -13,15 +13,19 @@ export interface Config {
   retryToken: string;
   database: string;
   area: Set<string>;
+  triggerToken?: string;
+  verifiedRecipients?: Set<string>;
+  accountSid?: string;
+  from?: string;
+  realCalls?: boolean;
   crmUrl?: string;
   crmToken?: string;
 }
 function authorized(value: string | undefined, secret: string) {
-  const actual = Buffer.from(value ?? '');
-  const expected = Buffer.from('Bearer ' + secret);
-  return actual.length === expected.length && timingSafeEqual(actual, expected);
+  const digest = (input: string) => createHash('sha256').update(input).digest();
+  return timingSafeEqual(digest(value ?? ''), digest('Bearer ' + secret));
 }
-async function form(req: IncomingMessage) {
+async function body(req: IncomingMessage) {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
@@ -29,8 +33,11 @@ async function form(req: IncomingMessage) {
     if (size > 65536) throw new Error('Body too large');
     chunks.push(chunk);
   }
+  return Buffer.concat(chunks).toString();
+}
+async function form(req: IncomingMessage) {
   const values: Record<string, string | string[]> = Object.create(null);
-  for (const [key, value] of new URLSearchParams(Buffer.concat(chunks).toString())) {
+  for (const [key, value] of new URLSearchParams(await body(req))) {
     const current = values[key];
     values[key] = current === undefined ? value : ([] as string[]).concat(current, value);
   }
@@ -41,6 +48,13 @@ export function createApp(config: Config, rephrase = rewrite) {
   if (origin.protocol !== 'https:' || origin.pathname !== '/' || origin.search || origin.hash || origin.username || origin.password || !config.authToken || !config.retryToken) throw new Error('Configure an HTTPS public origin and authentication tokens');
   const publicUrl = origin.origin;
   const wsUrl = publicUrl.replace(/^https:/, 'wss:') + '/ws';
+  const e164 = /^\+[1-9]\d{6,14}$/;
+  if (config.triggerToken && [config.authToken, config.retryToken].includes(config.triggerToken)) throw new Error('Use a distinct trigger token');
+  const recipients = config.verifiedRecipients ?? new Set<string>();
+  if ([...recipients].some(number => !e164.test(number))) throw new Error('Invalid verified recipient configuration');
+  const real = Boolean(config.accountSid && config.realCalls);
+  if (real && (!/^AC[a-fA-F0-9]{32}$/.test(config.accountSid!) || !e164.test(config.from ?? ''))) throw new Error('Invalid outbound call configuration');
+  const client = real ? twilio(config.accountSid, config.authToken, { autoRetry: false, maxRetries: 0, timeout: 10000, logLevel: 'error' }) : undefined;
   const store = new Store(config.database);
   async function send(id: string, b: Booking) {
     if (!config.crmUrl) throw new Error('CRM not configured');
@@ -62,6 +76,36 @@ export function createApp(config: Config, rephrase = rewrite) {
     try {
       const path = req.url ?? '';
       if (req.method === 'GET' && path === '/health') return reply(200, { ok: true });
+      if (path === '/trigger-demo-call' && req.method === 'POST') {
+        if (!config.triggerToken || !authorized(req.headers.authorization, config.triggerToken)) return reply(401, { error: 'unauthorized' });
+        if (!req.headers['content-type']?.startsWith('application/json')) return reply(415, { error: 'JSON required' });
+        const input = JSON.parse(await body(req));
+        const key = req.headers['idempotency-key'];
+        if (!input || typeof input !== 'object' || Object.keys(input).length !== 1 ||
+          typeof input.to !== 'string' || !e164.test(input.to) ||
+          typeof key !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(key)) return reply(400, { error: 'invalid request' });
+        if (!recipients.has(input.to)) return reply(403, { error: 'recipient not allowed' });
+        const id = createHash('sha256').update(key).digest('hex');
+        const recipient = createHmac('sha256', config.triggerToken).update(input.to).digest('hex');
+        const reservation = store.reserveDemo(id, recipient);
+        if (reservation === 'conflict') return reply(409, { error: 'idempotency conflict' });
+        if (reservation === 'limited') return reply(429, { error: 'trigger limit reached' });
+        if (reservation !== 'new') return reply(200, { status: reservation === 'reserved' ? 'unknown' : reservation, duplicate: true });
+        if (!client) {
+          store.finishDemo(id, 'dry-run');
+          return reply(200, { status: 'dry-run', duplicate: false });
+        }
+        try {
+          await client.calls.create({ to: input.to, from: config.from!, url: publicUrl + '/incoming-call',
+            method: 'POST', statusCallback: publicUrl + '/call-events', statusCallbackMethod: 'POST',
+            statusCallbackEvent: ['completed'], timeLimit: 120, timeout: 20 });
+          store.finishDemo(id, 'accepted');
+          return reply(202, { status: 'accepted', duplicate: false });
+        } catch {
+          store.finishDemo(id, 'unknown');
+          return reply(502, { status: 'unknown', duplicate: false });
+        }
+      }
       if (path === '/retry' && req.method === 'POST') {
         if (!authorized(req.headers.authorization, config.retryToken)) return reply(401, { error: 'unauthorized' });
         const results = [];
@@ -110,8 +154,7 @@ export function createApp(config: Config, rephrase = rewrite) {
           sid = m.callSid as string;
           active.get(sid)?.close();
           active.set(sid, ws);
-          const b = store.get(sid) ?? { callSid: sid, stage: 'service', language: 'en',
-            ...(typeof m.from === 'string' && /^\+[1-9]\d{6,14}$/.test(m.from) ? { contact: m.from } : {}) };
+          const b = store.get(sid) ?? { callSid: sid, stage: 'service', language: 'en' };
           store.save(b, sid + ':setup');
           if (b.language === 'es') ws.send(JSON.stringify({ type: 'language', ttsLanguage: 'es-US', transcriptionLanguage: 'es-US' }));
           void speak(b);
@@ -146,6 +189,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     publicUrl: process.env.PUBLIC_URL ?? '', authToken: process.env.TWILIO_AUTH_TOKEN ?? '',
     retryToken: process.env.RETRY_TOKEN ?? '', database: process.env.DB_PATH ?? 'booking.sqlite',
     area: new Set((process.env.SERVICE_ZIPS ?? '10001,10002').split(',').map(s => s.trim())),
+    triggerToken: process.env.TRIGGER_TOKEN,
+    verifiedRecipients: new Set((process.env.CONSENTING_VERIFIED_RECIPIENTS ?? '').split(',').map(s => s.trim()).filter(Boolean)),
+    accountSid: process.env.TWILIO_ACCOUNT_SID, from: process.env.TWILIO_FROM_NUMBER,
+    realCalls: process.env.ENABLE_REAL_DEMO_CALLS === 'true',
     crmUrl: process.env.CRM_URL, crmToken: process.env.CRM_TOKEN
   });
   app.server.listen(Number(process.env.PORT ?? 3000));

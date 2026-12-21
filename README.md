@@ -33,6 +33,11 @@ For a real deployment, inject the following environment variables through your h
 | PUBLIC_URL | Public HTTPS origin, for example https://voice.example.test |
 | TWILIO_AUTH_TOKEN | Twilio webhook signing token |
 | RETRY_TOKEN | Separate operator bearer token |
+| TRIGGER_TOKEN | Independent demo trigger bearer token, disabled when unset |
+| CONSENTING_VERIFIED_RECIPIENTS | Comma separated E.164 numbers explicitly consenting to calls and verified in Twilio, empty by default |
+| TWILIO_ACCOUNT_SID | Optional account SID for outbound calls |
+| TWILIO_FROM_NUMBER | Authorized Twilio E.164 caller ID |
+| ENABLE_REAL_DEMO_CALLS | Explicit true to enable real outbound calls with a configured SID, defaults to dry run |
 | DB_PATH | Persistent SQLite file path, defaults to booking.sqlite |
 | PORT | HTTP listening port, defaults to 3000 |
 | SERVICE_ZIPS | Comma separated five digit ZIP codes, defaults to 10001,10002 |
@@ -47,9 +52,62 @@ Run `npm start` behind a TLS terminating reverse proxy that preserves WebSocket 
 
 Configure the Twilio Voice webhook as POST to /incoming-call and call status callback as POST to /call-events. The returned TwiML establishes a secure ConversationRelay connection at /ws. Enable ConversationRelay in your own Twilio environment before testing. The application validates signatures using the official Twilio SDK. Both declared languages have provider defaults. See the [ConversationRelay TwiML reference](https://www.twilio.com/docs/voice/twiml/connect/conversationrelay) and [Webhook security guide](https://www.twilio.com/docs/usage/security).
 
+## Deployment and five minute preconfigured trial path
+
+The trial lasts 30 days and is limited to verified recipients. Twilio documents 75 trial voice minutes, which does not establish that ConversationRelay is free. The account owner must accept any required AI terms and check Voice, ConversationRelay, provider and persistent hosting costs before enabling services. Stop if fees apply without separate authorization. See the [Twilio trial guide](https://www.twilio.com/docs/usage/tutorials/how-to-use-your-free-trial-account) and [ConversationRelay onboarding](https://www.twilio.com/docs/voice/conversationrelay/onboarding).
+
+From the repository root, install dependencies and prepare a local environment:
+
+```sh
+npm ci
+npm test
+cp .env.example .env
+```
+
+Set PUBLIC_URL, TWILIO_AUTH_TOKEN, RETRY_TOKEN and TRIGGER_TOKEN in the private environment file using the appropriate configured values. Generate independent operator and trigger tokens with `openssl rand -hex 32`. On Node 22.13+ or 24, start locally with:
+
+```sh
+npm run build
+node --env-file=.env dist/src/server.js
+curl -fsS http://localhost:3000/health
+```
+
+For hosting, use the included Dockerfile, Render blueprint or Fly configuration. Both managed hosting options can incur fees, including persistent storage. Check pricing first and stop at fees until authorized. Do not horizontally scale the service.
+
+- Render. Create a Blueprint from this repository's render.yaml, set the requested environment values, confirm one instance with a persistent disk at /data, and set PUBLIC_URL to its assigned HTTPS origin.
+- Fly. With an already configured Fly CLI and existing authorized app, replace the placeholder app name in fly.toml. After confirming costs and authorization, create one volume in the configured region using `fly volumes create booking_data --size 1 --region iad`. Configure private environment values using the Fly secrets interface. Deploy with `fly deploy --ha=false`, verify exactly one machine with `fly status`, and ensure PUBLIC_URL matches the assigned HTTPS origin. Keep the machine running during review.
+- Local Docker. After checking that the required image and dependencies are available, build with `docker build -t voice-booking .` and run with `docker run --rm --env-file .env -e DB_PATH=/data/booking.sqlite -v voice-booking-data:/data -p 3000:3000 voice-booking`. Provide TLS termination and WebSocket forwarding for external access.
+
+Once an authorized trial account, number, recipient verification, AI terms acceptance, deployed HTTPS/WSS origin and CRM are already configured, allow approximately five minutes for this smoke test:
+
+1. Check `GET /health` on the deployed HTTPS origin. In the Twilio number's Voice configuration, set incoming POST webhook to `PUBLIC_URL/incoming-call` and status callback to `PUBLIC_URL/call-events`. Confirm ConversationRelay onboarding is complete.
+2. Keep ENABLE_REAL_DEMO_CALLS=false and configure only explicitly consenting, verified E.164 recipients in CONSENTING_VERIFIED_RECIPIENTS. Run the authenticated trigger example below and expect dry-run.
+3. Only after owner authorization and cost confirmation, set TWILIO_ACCOUNT_SID and TWILIO_FROM_NUMBER, set ENABLE_REAL_DEMO_CALLS=true and restart. Use a fresh idempotency key for one approved call to the verified recipient. Expect accepted. Review the Twilio call record if the response is unknown.
+4. Complete the bilingual intake using the verified phone. Switch languages mid-call, interrupt a prompt, then confirm the record in the downstream queue. Disable real outbound calls after the smoke test.
+
+The five minute estimate excludes account registration, verification, provisioning, terms acceptance and deployment. The local automated suite makes no real calls.
+
+## Outbound demo trigger
+
+POST /trigger-demo-call accepts only JSON containing an E.164 `to` field and requires Authorization Bearer TRIGGER_TOKEN plus a unique Idempotency-Key of 16 to 128 ASCII letters, digits, underscores or hyphens. The server comes up with real calls disabled unless the SID and explicit opt-in are present. An empty recipient allowlist rejects every trigger, including dry runs. The operator must independently verify the number in Twilio and obtain explicit consent before adding it.
+
+Example for an already configured recipient, with the environment loaded privately:
+
+```sh
+curl -sS -X POST "$PUBLIC_URL/trigger-demo-call" \
+  -H "Authorization: Bearer $TRIGGER_TOKEN" \
+  -H "Idempotency-Key: demo-$(openssl rand -hex 16)" \
+  -H "Content-Type: application/json" \
+  -d '{"to":"+12025550123"}'
+```
+
+Replace the example number with your consenting verified recipient. A server-wide rolling limit allows three unique reservations per hour, including dry runs. The persistent ledger caps lifetime reservations at 10,000 and fails closed at capacity. Reuse the same key to check the same operation. A repeated key for a different recipient returns 409. A reservation is written before the SDK call, so a crash or uncertain provider outcome returns unknown on repeat and never automatically places another call. Reconcile unknown outcomes in Twilio before considering any new authorized request. Retain the ledger and stable trigger token for the life of the demonstration.
+
+Real calls use the configured caller ID and signed incoming/status routes, with a 120 second call limit and 20 second ringing timeout. The SDK does not retry or follow redirects. Responses omit recipient, account credentials and provider error details. The ledger contains hashed keys, keyed recipient digests, timestamps and status.
+
 ## Conversation
 
-Say Spanish or español to change languages, and English or inglés to switch back. Answer with a service, ZIP, routine or urgent priority, morning or afternoon, then SMS, WhatsApp or no for contact consent. Spanish equivalents include hogar, dental, rutina, urgente, mañana and tarde. Urgent requests, unsupported ZIPs and requests for a human create human review records. An optional caller number from the authenticated setup message is stored when present.
+Say Spanish or español to change languages, and English or inglés to switch back. Answer with a service, ZIP, routine or urgent priority, morning or afternoon, then SMS, WhatsApp or no for contact consent. Spanish equivalents include hogar, dental, rutina, urgente, mañana and tarde. Urgent requests, unsupported ZIPs and requests for a human create human review records. Ambiguous ZIP answers escalate without choosing a ZIP. Emergency requests outside Monday to Friday, 09:00 to 17:00 America/New_York, are flagged for after-hours human review. The application does not collect new caller phone numbers or full transcripts.
 
 Only final speech prompts advance the state. Partial speech and interrupt messages cancel an outstanding response generation, and Twilio handles interruption of its interruptible speech playback. Reconnecting with the same call SID restores persisted state. Optional provider rewriting receives fixed generic questions only and runs with a short deadline. Booking state and consent are determined locally.
 
