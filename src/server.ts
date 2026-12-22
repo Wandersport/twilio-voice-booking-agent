@@ -49,6 +49,7 @@ export function createApp(config: Config, rephrase = rewrite) {
   const publicUrl = origin.origin;
   const wsUrl = publicUrl.replace(/^https:/, 'wss:') + '/ws';
   const e164 = /^\+[1-9]\d{6,14}$/;
+  const callSid = /^CA[a-fA-F0-9]{32}$/;
   if (config.triggerToken && [config.authToken, config.retryToken].includes(config.triggerToken)) throw new Error('Use a distinct trigger token');
   const recipients = config.verifiedRecipients ?? new Set<string>();
   if ([...recipients].some(number => !e164.test(number))) throw new Error('Invalid verified recipient configuration');
@@ -78,7 +79,7 @@ export function createApp(config: Config, rephrase = rewrite) {
       if (req.method === 'GET' && path === '/health') return reply(200, { ok: true });
       if (path === '/trigger-demo-call' && req.method === 'POST') {
         if (!config.triggerToken || !authorized(req.headers.authorization, config.triggerToken)) return reply(401, { error: 'unauthorized' });
-        if (!req.headers['content-type']?.startsWith('application/json')) return reply(415, { error: 'JSON required' });
+        if (req.headers['content-type']?.split(';', 1)[0].trim().toLowerCase() !== 'application/json') return reply(415, { error: 'JSON required' });
         const input = JSON.parse(await body(req));
         const key = req.headers['idempotency-key'];
         if (!input || typeof input !== 'object' || Object.keys(input).length !== 1 ||
@@ -113,10 +114,12 @@ export function createApp(config: Config, rephrase = rewrite) {
         return reply(200, { results });
       }
       if (req.method !== 'POST' || !['/incoming-call', '/call-events'].includes(path)) return reply(404, { error: 'not found' });
-      if (!req.headers['content-type']?.startsWith('application/x-www-form-urlencoded')) return reply(415, { error: 'form required' });
+      if (req.headers['content-type']?.split(';', 1)[0].trim().toLowerCase() !== 'application/x-www-form-urlencoded') return reply(415, { error: 'form required' });
       const params = await form(req);
       if (!valid(req, publicUrl + path, params)) return reply(403, { error: 'invalid signature' });
-      if (typeof params.CallSid !== 'string' || !params.CallSid) return reply(400, { error: 'CallSid required' });
+      // The SDK canonicalizes repeated values for signing. Reject ambiguous fields before recording an event.
+      if (Object.values(params).some(value => Array.isArray(value))) return reply(400, { error: 'duplicate form field' });
+      if (typeof params.CallSid !== 'string' || !callSid.test(params.CallSid)) return reply(400, { error: 'valid CallSid required' });
       if (path === '/call-events') {
         const key = createHash('sha256').update(JSON.stringify(Object.entries(params).sort())).digest('hex');
         return reply(200, { duplicate: !store.event('callback:' + key) });
@@ -150,7 +153,7 @@ export function createApp(config: Config, rephrase = rewrite) {
     ws.on('message', raw => {
       try {
         const m = JSON.parse(raw.toString());
-        if (m.type === 'setup' && !sid && typeof m.callSid === 'string' && /^CA[a-fA-F0-9]{32}$/.test(m.callSid)) {
+        if (m.type === 'setup' && !sid && typeof m.callSid === 'string' && callSid.test(m.callSid)) {
           sid = m.callSid as string;
           active.get(sid)?.close();
           active.set(sid, ws);
