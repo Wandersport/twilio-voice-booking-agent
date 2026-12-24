@@ -52,6 +52,42 @@ Run `npm start` behind a TLS terminating reverse proxy that preserves WebSocket 
 
 Configure the Twilio Voice webhook as POST to /incoming-call and call status callback as POST to /call-events. The returned TwiML establishes a secure ConversationRelay connection at /ws. Enable ConversationRelay in your own Twilio environment before testing. The application validates signatures using the official Twilio SDK. HTTP signatures use the configured HTTPS origin and exact webhook path, while WebSocket upgrades use its WSS URL. Signed forms require a CallSid consisting of CA followed by 32 hexadecimal characters and reject repeated field names with HTTP 400. This avoids ambiguity because the SDK deduplicates repeated values when calculating signatures. Webhooks and the outbound trigger accept their respective form and JSON media types with optional parameters. Both declared languages have provider defaults. See the [ConversationRelay TwiML reference](https://www.twilio.com/docs/voice/twiml/connect/conversationrelay) and [Webhook security guide](https://www.twilio.com/docs/usage/security).
 
+## Confirmed booking calendar API
+
+The intake records a preferred time of day. A trusted scheduling integration calls
+`app.store.confirmBooking(callSid, startsAt, endsAt)` after reserving the actual appointment.
+Use the running application's Store instance and pass two `Date` values built from
+explicit UTC or offset-qualified timestamps. For example, a 30-minute Madrid appointment
+starting at 09:00 on March 29, 2026 uses `2026-03-29T09:00:00+02:00` and
+`2026-03-29T09:30:00+02:00`. Store writes the calendar event and a hashed capability
+atomically. The integration receives `{ path, token }` once. Incomplete calls,
+escalations and duplicate confirmations return `undefined`. CRM delivery alone
+does not confirm an appointment.
+
+Fetch `GET /bookings/:id/calendar.ics` over HTTPS with
+`Authorization: Bearer <token>`. The client can save the response as `booking.ics`.
+Send the capability only through the authorization header. Keep it out of URLs,
+logs, transcripts, CRM payloads and shared analytics, and configure the reverse
+proxy to redact authorization headers. Each calendar uses a separate 256-bit
+capability. Missing, invalid, cross-booking and revoked capabilities receive the
+same HTTP 404 response as an unavailable calendar.
+
+A successful response is a private, non-cacheable `text/calendar; charset=utf-8`
+attachment. Its single confirmed event contains an opaque UID, a generic title and
+the booked start and end as UTC instants. Calendar apps display those instants in
+the viewer's time zone. The response omits call identifiers, contact information,
+service details and consent fields.
+
+Call `app.store.revokeCalendar(callSid)` to disable downloads for a canceled booking
+or before reissuing a capability. A subsequent confirmation preserves the event UID,
+increments its sequence and issues a new capability. Downloaded copies are static
+and stay in the recipient's calendar until the recipient updates or removes them.
+
+The independent browser simulator offers 30-minute appointments in Europe/Madrid.
+Complete an English or Spanish call and select **Download calendar (.ics)** once
+the simulated CRM accepts the booking. If delivery is queued, restore the CRM and
+retry while that call is still current. The simulator creates the file locally.
+
 ## Deployment and five minute preconfigured trial path
 
 The trial lasts 30 days and is limited to verified recipients. Twilio documents 75 trial voice minutes, which does not establish that ConversationRelay is free. The account owner must accept any required AI terms and check Voice, ConversationRelay, provider and persistent hosting costs before enabling services. Stop if fees apply without separate authorization. See the [Twilio trial guide](https://www.twilio.com/docs/usage/tutorials/how-to-use-your-free-trial-account) and [ConversationRelay onboarding](https://www.twilio.com/docs/voice/conversationrelay/onboarding).

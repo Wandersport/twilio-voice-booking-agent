@@ -5,6 +5,7 @@ import twilio from 'twilio';
 import { WebSocket, WebSocketServer } from 'ws';
 import { advance, question, type Booking } from './booking.js';
 import { Store } from './store.js';
+import { serializeCalendar } from './calendar.js';
 import { rewrite } from './provider.js';
 
 export interface Config {
@@ -76,6 +77,20 @@ export function createApp(config: Config, rephrase = rewrite) {
     };
     try {
       const path = req.url ?? '';
+      if (req.method === 'GET' && /^\/bookings\/[^/?]*\/calendar\.ics(?:\?|$)/.test(path)) {
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.setHeader('Referrer-Policy', 'no-referrer');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        const match = /^\/bookings\/(CA[0-9a-fA-F]{32})\/calendar\.ics$/.exec(path);
+        const token = /^Bearer ([A-Za-z0-9_-]{43})$/i.exec(req.headers.authorization ?? '')?.[1];
+        const event = match && token ? store.authorizedCalendar(match[1], token) : undefined;
+        if (!event) return reply(404, { error: 'not found' });
+        res.writeHead(200, {
+          'Content-Type': 'text/calendar; charset=utf-8',
+          'Content-Disposition': 'attachment; filename="booking.ics"'
+        });
+        return res.end(serializeCalendar(event));
+      }
       if (req.method === 'GET' && path === '/health') return reply(200, { ok: true });
       if (path === '/trigger-demo-call' && req.method === 'POST') {
         if (!config.triggerToken || !authorized(req.headers.authorization, config.triggerToken)) return reply(401, { error: 'unauthorized' });
