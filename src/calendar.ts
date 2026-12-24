@@ -6,6 +6,19 @@ export interface CalendarEvent {
   sequence: number;
 }
 
+export function parseAppointmentTimestamp(value: unknown): Date | undefined {
+  if (typeof value !== 'string' || value.length > 35 || value.trim() !== value) return undefined;
+  const match = /^(\d{4}-\d{2}-\d{2})[Tt]((?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)(?:\.0{1,9})?([Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
+  if (!match || match[1].startsWith('0000') || match[3] === '-00:00') return undefined;
+  const local = match[1] + 'T' + match[2];
+  // Check the wall-clock fields before applying the offset, since Date normalizes some invalid days.
+  const wallClock = new Date(local + 'Z');
+  if (!Number.isFinite(wallClock.getTime()) || wallClock.toISOString() !== local + '.000Z') return undefined;
+  const instant = new Date(local + match[3].toUpperCase());
+  const year = instant.getUTCFullYear();
+  return year >= 1 && year <= 9999 ? instant : undefined;
+}
+
 export function calendarTimestamp(date: Date): string {
   const year = date.getUTCFullYear();
   if (!Number.isFinite(year) || year < 1 || year > 9999) throw new RangeError('Invalid calendar date');

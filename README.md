@@ -34,6 +34,7 @@ For a real deployment, inject the following environment variables through your h
 | TWILIO_AUTH_TOKEN | Twilio webhook signing token |
 | RETRY_TOKEN | Separate operator bearer token |
 | TRIGGER_TOKEN | Independent demo trigger bearer token, disabled when unset |
+| SCHEDULER_TOKEN | Independent scheduler bearer token, confirmation disabled when unset |
 | CONSENTING_VERIFIED_RECIPIENTS | Comma separated E.164 numbers explicitly consenting to calls and verified in Twilio, empty by default |
 | TWILIO_ACCOUNT_SID | Optional account SID for outbound calls |
 | TWILIO_FROM_NUMBER | Authorized Twilio E.164 caller ID |
@@ -54,23 +55,51 @@ Configure the Twilio Voice webhook as POST to /incoming-call and call status cal
 
 ## Confirmed booking calendar API
 
-The intake records a preferred time of day. A trusted scheduling integration calls
-`app.store.confirmBooking(callSid, startsAt, endsAt)` after reserving the actual appointment.
-Use the running application's Store instance and pass two `Date` values built from
-explicit UTC or offset-qualified timestamps. For example, a 30-minute Madrid appointment
-starting at 09:00 on March 29, 2026 uses `2026-03-29T09:00:00+02:00` and
-`2026-03-29T09:30:00+02:00`. Store writes the calendar event and a hashed capability
-atomically. The integration receives `{ path, token }` once. Incomplete calls,
-escalations and duplicate confirmations return `undefined`. CRM delivery alone
-does not confirm an appointment.
+The voice intake records a preferred time of day. After reserving an actual
+appointment for a completed booking request, a trusted scheduler can call
+`POST /bookings/:id/confirm` over HTTPS. Use the `callSid` from the request as
+`:id`. CRM delivery alone does not confirm an appointment.
 
-Fetch `GET /bookings/:id/calendar.ics` over HTTPS with
-`Authorization: Bearer <token>`. The client can save the response as `booking.ics`.
-Send the capability only through the authorization header. Keep it out of URLs,
-logs, transcripts, CRM payloads and shared analytics, and configure the reverse
-proxy to redact authorization headers. Each calendar uses a separate 256-bit
-capability. Missing, invalid, cross-booking and revoked capabilities receive the
-same HTTP 404 response as an unavailable calendar.
+Generate a dedicated `SCHEDULER_TOKEN` with `openssl rand -hex 32` and configure
+it privately on the server and scheduler. The server requires 64 lowercase hex
+characters, rejects obvious repetition and reuse of another configured API
+token, and fails startup for an invalid configured value. Leave the variable
+unset to disable confirmation.
+
+Send `Authorization: Bearer <scheduler token>` and a JSON object of at most
+1,024 bytes with exactly `startsAt` and `endsAt`. Use RFC 3339 timestamps with
+seconds and an explicit offset (`Z` or `±HH:MM`). The calendar uses whole
+seconds. Zero fractions of one to nine digits are accepted. Invalid dates,
+leap seconds, nonzero fractions and the unknown offset `-00:00` are rejected.
+The end must be later than the start when compared in UTC.
+
+This example shows a 30-minute Madrid appointment. Provide `PUBLIC_URL`,
+`CALL_SID` and `SCHEDULER_TOKEN` through the scheduler's private environment.
+
+```sh
+curl -sS -X POST "$PUBLIC_URL/bookings/$CALL_SID/confirm" \
+  -H "Authorization: Bearer $SCHEDULER_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"startsAt":"2026-03-29T09:00:00+02:00","endsAt":"2026-03-29T09:30:00+02:00"}'
+```
+
+The first successful confirmation returns `201 Created` with `{ path, token }`
+in a `Cache-Control: private, no-store` response. Store writes the calendar and
+a hash of the capability atomically. Save the returned capability privately.
+Later HTTP confirmations return `409 Conflict`, including concurrent attempts
+after the first write and attempts after revocation. A retry cannot recover a
+capability from a lost response. Incomplete calls, escalations, unknown bookings
+and disabled confirmation return `404`. Invalid scheduler authentication returns
+`401`, invalid JSON or times return `400`, unsupported media types return `415`,
+and oversized JSON returns `413`.
+
+Fetch the returned `path` over HTTPS with `Authorization: Bearer <token>`, using
+the returned booking capability. The client can save the response as `booking.ics`.
+Send credentials only in authorization headers. Keep them out of URLs, logs,
+transcripts, CRM payloads and shared analytics. Redact authorization headers and
+confirmation response bodies in proxy and client logs. Each calendar uses a
+separate 256-bit capability. Missing, invalid, cross-booking and revoked
+capabilities receive the same HTTP 404 response as an unavailable calendar.
 
 A successful response is a private, non-cacheable `text/calendar; charset=utf-8`
 attachment. Its single confirmed event contains an opaque UID, a generic title and
@@ -78,10 +107,12 @@ the booked start and end as UTC instants. Calendar apps display those instants i
 the viewer's time zone. The response omits call identifiers, contact information,
 service details and consent fields.
 
-Call `app.store.revokeCalendar(callSid)` to disable downloads for a canceled booking
-or before reissuing a capability. A subsequent confirmation preserves the event UID,
-increments its sequence and issues a new capability. Downloaded copies are static
-and stay in the recipient's calendar until the recipient updates or removes them.
+Trusted in-process integrations can use `app.store.revokeCalendar(callSid)` to
+disable downloads for a canceled booking or before reissuing a capability. After
+revocation, `app.store.confirmBooking(callSid, startsAt, endsAt)` takes two `Date`
+values, preserves the event UID, increments its sequence and issues a new
+capability. Downloaded copies are static and stay in the recipient's calendar
+until the recipient updates or removes them.
 
 The independent browser simulator offers 30-minute appointments in Europe/Madrid.
 Complete an English or Spanish call and select **Download calendar (.ics)** once

@@ -43,7 +43,7 @@ export class Store {
     const row = this.db.prepare('SELECT body FROM calls WHERE id=?').get(id);
     return row ? JSON.parse(String(row.body)) : undefined;
   }
-  confirmBooking(id: string, startsAt: Date, endsAt: Date): { path: string; token: string } | undefined {
+  confirmBooking(id: string, startsAt: Date, endsAt: Date, { reissueRevoked = true } = {}): { path: string; token: string } | undefined {
     const start = calendarTimestamp(startsAt);
     const end = calendarTimestamp(endsAt);
     if (end <= start) throw new RangeError('Appointment end must follow start');
@@ -52,8 +52,8 @@ export class Store {
       SELECT id,?,?,?,?,? FROM calls WHERE id=? AND ${calendarEligible}
       ON CONFLICT(call_id) DO UPDATE SET starts_at=excluded.starts_at, ends_at=excluded.ends_at,
         confirmed_at=excluded.confirmed_at, sequence=calendars.sequence+1, digest=excluded.digest
-      WHERE calendars.digest IS NULL`).run(
-      randomUUID() + '@voice-booking-agent', start, end, calendarTimestamp(new Date()), capabilityDigest(token), id
+      WHERE ? AND calendars.digest IS NULL`).run(
+      randomUUID() + '@voice-booking-agent', start, end, calendarTimestamp(new Date()), capabilityDigest(token), id, Number(reissueRevoked)
     );
     return result.changes ? { path: '/bookings/' + encodeURIComponent(id) + '/calendar.ics', token } : undefined;
   }

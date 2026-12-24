@@ -5,7 +5,7 @@ import twilio from 'twilio';
 import { WebSocket, WebSocketServer } from 'ws';
 import { advance, question, type Booking } from './booking.js';
 import { Store } from './store.js';
-import { serializeCalendar } from './calendar.js';
+import { parseAppointmentTimestamp, serializeCalendar } from './calendar.js';
 import { rewrite } from './provider.js';
 
 export interface Config {
@@ -15,6 +15,7 @@ export interface Config {
   database: string;
   area: Set<string>;
   triggerToken?: string;
+  schedulerToken?: string;
   verifiedRecipients?: Set<string>;
   accountSid?: string;
   from?: string;
@@ -26,12 +27,16 @@ function authorized(value: string | undefined, secret: string) {
   const digest = (input: string) => createHash('sha256').update(input).digest();
   return timingSafeEqual(digest(value ?? ''), digest('Bearer ' + secret));
 }
-async function body(req: IncomingMessage) {
+class BodyTooLarge extends Error {}
+async function body(req: IncomingMessage, limit?: number) {
   const chunks: Buffer[] = [];
   let size = 0;
-  for await (const chunk of req) {
+  for await (const chunk of limit === undefined ? req : req.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > 65536) throw new Error('Body too large');
+    if (size > (limit ?? 65536)) {
+      if (limit !== undefined) req.resume();
+      throw new BodyTooLarge();
+    }
     chunks.push(chunk);
   }
   return Buffer.concat(chunks).toString();
@@ -52,6 +57,12 @@ export function createApp(config: Config, rephrase = rewrite) {
   const e164 = /^\+[1-9]\d{6,14}$/;
   const callSid = /^CA[a-fA-F0-9]{32}$/;
   if (config.triggerToken && [config.authToken, config.retryToken].includes(config.triggerToken)) throw new Error('Use a distinct trigger token');
+  const schedulerToken = config.schedulerToken;
+  if (schedulerToken !== undefined && (
+    schedulerToken.length !== 64 || !/^[a-f0-9]{64}$/.test(schedulerToken) ||
+    new Set(schedulerToken).size < 8 || /^(.{1,32})\1+$/.test(schedulerToken) ||
+    [config.authToken, config.retryToken, config.triggerToken, config.crmToken].includes(schedulerToken)
+  )) throw new Error('Configure an independently generated scheduler token as 64 lowercase hex characters');
   const recipients = config.verifiedRecipients ?? new Set<string>();
   if ([...recipients].some(number => !e164.test(number))) throw new Error('Invalid verified recipient configuration');
   const real = Boolean(config.accountSid && config.realCalls);
@@ -77,6 +88,34 @@ export function createApp(config: Config, rephrase = rewrite) {
     };
     try {
       const path = req.url ?? '';
+      if (req.method === 'POST' && /^\/bookings\/[^/?]*\/confirm(?:\?|$)/.test(path)) {
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.setHeader('Referrer-Policy', 'no-referrer');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        if (!schedulerToken) return reply(404, { error: 'not found' });
+        if (!authorized(req.headers.authorization, schedulerToken)) return reply(401, { error: 'unauthorized' });
+        const match = /^\/bookings\/(CA[0-9a-fA-F]{32})\/confirm$/.exec(path);
+        if (!match) return reply(404, { error: 'not found' });
+        if (req.headers['content-type']?.split(';', 1)[0].trim().toLowerCase() !== 'application/json') return reply(415, { error: 'JSON required' });
+        let input;
+        try { input = JSON.parse(await body(req, 1024)); }
+        catch (error) {
+          if (error instanceof BodyTooLarge) return reply(413, { error: 'request too large' });
+          return reply(400, { error: 'invalid request' });
+        }
+        if (!input || typeof input !== 'object' || Object.keys(input).length !== 2) return reply(400, { error: 'invalid request' });
+        const start = parseAppointmentTimestamp(input.startsAt);
+        const end = parseAppointmentTimestamp(input.endsAt);
+        if (!start || !end || end <= start) return reply(400, { error: 'invalid appointment times' });
+        try {
+          const id = match[1];
+          const capability = store.confirmBooking(id, start, end, { reissueRevoked: false });
+          if (capability) return reply(201, capability);
+          const booking = store.get(id);
+          if (booking?.stage === 'done' && booking.outcome === 'booking') return reply(409, { error: 'already confirmed' });
+          return reply(404, { error: 'not found' });
+        } catch { return reply(500, { error: 'confirmation failed' }); }
+      }
       if (req.method === 'GET' && /^\/bookings\/[^/?]*\/calendar\.ics(?:\?|$)/.test(path)) {
         res.setHeader('Cache-Control', 'private, no-store');
         res.setHeader('Referrer-Policy', 'no-referrer');
@@ -208,6 +247,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     retryToken: process.env.RETRY_TOKEN ?? '', database: process.env.DB_PATH ?? 'booking.sqlite',
     area: new Set((process.env.SERVICE_ZIPS ?? '10001,10002').split(',').map(s => s.trim())),
     triggerToken: process.env.TRIGGER_TOKEN,
+    schedulerToken: process.env.SCHEDULER_TOKEN,
     verifiedRecipients: new Set((process.env.CONSENTING_VERIFIED_RECIPIENTS ?? '').split(',').map(s => s.trim()).filter(Boolean)),
     accountSid: process.env.TWILIO_ACCOUNT_SID, from: process.env.TWILIO_FROM_NUMBER,
     realCalls: process.env.ENABLE_REAL_DEMO_CALLS === 'true',
