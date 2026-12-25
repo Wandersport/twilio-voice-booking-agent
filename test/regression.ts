@@ -64,6 +64,59 @@ test('signed webhook accepts form charset but rejects lookalike media type', opt
   assert.equal((await signed(base, route, {CallSid: sid}, origin + route, 'application/x-www-form-urlencoded-invalid')).status, 415);
   assert.equal((await signed(base, route, {CallSid: sid}, origin + route, 'application/x-www-form-urlencoded; charset=UTF-8')).status, 200);
 }));
+test('form parser preserves a leading question mark instead of stripping it like query strings', options, async () => withApp(async (_, base) => {
+  const route = '/incoming-call';
+  const validForCallSid = twilio.getExpectedTwilioSignature(authToken, origin + route, {CallSid: sid});
+  const tampered = await fetch(base + route, {
+    method: 'POST',
+    headers: {'content-type': 'application/x-www-form-urlencoded', 'x-twilio-signature': validForCallSid},
+    body: '?CallSid=' + sid
+  });
+  assert.equal(tampered.status, 403);
+  const literalKeySig = twilio.getExpectedTwilioSignature(authToken, origin + route, {'?Note': 'ok', CallSid: sid});
+  const accepted = await fetch(base + route, {
+    method: 'POST',
+    headers: {'content-type': 'application/x-www-form-urlencoded', 'x-twilio-signature': literalKeySig},
+    body: '?Note=ok&CallSid=' + sid
+  });
+  assert.equal(accepted.status, 200);
+}));
+test('callback deduplication sorts keys canonically even when keys and values contain commas', options, async () => withApp(async (_, base) => {
+  const route = '/call-events';
+  const first = await signed(base, route, {CallSid: sid, a: 'b,c', 'a,b': 'c'});
+  assert.equal(first.status, 200);
+  assert.deepEqual(await first.json(), {duplicate: false});
+  const reordered = await signed(base, route, {CallSid: sid, 'a,b': 'c', a: 'b,c'});
+  assert.equal(reordered.status, 200);
+  assert.deepEqual(await reordered.json(), {duplicate: true});
+}));
+test('WebSocket upgrade accepts standard TLS port 443 and rejects port 80 on WSS', options, async () => {
+  await withApp(async (_, base) => {
+    const attempt = (signUrl: string) => new WebSocket(base.replace('http:', 'ws:') + '/ws', {
+      headers: {'x-twilio-signature': twilio.getExpectedTwilioSignature(authToken, signUrl, {})}
+    });
+    const ok443 = attempt('wss://voice.example.test:443/ws');
+    await once(ok443, 'open');
+    ok443.close();
+    const bad80 = attempt('wss://voice.example.test:80/ws');
+    assert.match(String((await once(bad80, 'error'))[0]), /403/);
+    const badHttps = attempt('https://voice.example.test/ws');
+    assert.match(String((await once(badHttps, 'error'))[0]), /403/);
+  });
+  await withApp(async (_, base) => {
+    const attempt = (signUrl: string) => new WebSocket(base.replace('http:', 'ws:') + '/ws', {
+      headers: {'x-twilio-signature': twilio.getExpectedTwilioSignature(authToken, signUrl, {})}
+    });
+    const okCustom = attempt('wss://voice.example.test:8443/ws');
+    await once(okCustom, 'open');
+    okCustom.close();
+    const okPortless = attempt('wss://voice.example.test/ws');
+    await once(okPortless, 'open');
+    okPortless.close();
+    const bad443 = attempt('wss://voice.example.test:443/ws');
+    assert.match(String((await once(bad443, 'error'))[0]), /403/);
+  }, {publicUrl: 'https://voice.example.test:8443'});
+});
 test('invalid outbound authorization cannot consume the trigger reservation', options, async () => withApp(async (_, base) => {
   const post = (authorization?: string, contentType = 'application/json') => fetch(base + '/trigger-demo-call', {
     method: 'POST', headers: {'content-type': contentType, 'idempotency-key': 'fixture-key-00001',

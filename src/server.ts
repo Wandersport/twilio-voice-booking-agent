@@ -42,8 +42,9 @@ async function body(req: IncomingMessage, limit?: number) {
   return Buffer.concat(chunks).toString();
 }
 async function form(req: IncomingMessage) {
+  const raw = await body(req);
   const values: Record<string, string | string[]> = Object.create(null);
-  for (const [key, value] of new URLSearchParams(await body(req))) {
+  for (const [key, value] of new URLSearchParams(raw.startsWith('?') ? '%3F' + raw.slice(1) : raw)) {
     const current = values[key];
     values[key] = current === undefined ? value : ([] as string[]).concat(current, value);
   }
@@ -81,6 +82,21 @@ export function createApp(config: Config, rephrase = rewrite) {
   const valid = (req: IncomingMessage, url: string, params: Record<string, string | string[]>) =>
     typeof req.headers['x-twilio-signature'] === 'string' &&
     twilio.validateRequest(config.authToken, req.headers['x-twilio-signature'], url, params);
+  const validWs = (req: IncomingMessage) => {
+    const header = req.headers['x-twilio-signature'];
+    if (typeof header !== 'string') return false;
+    const matches = (url: string) => {
+      const expected = twilio.getExpectedTwilioSignature(config.authToken, url, {});
+      return timingSafeEqual(
+        createHash('sha256').update(header).digest(),
+        createHash('sha256').update(expected).digest()
+      );
+    };
+    const alternate = origin.port
+      ? `wss://${origin.hostname}/ws`
+      : `wss://${origin.hostname}:443/ws`;
+    return matches(wsUrl) || matches(alternate);
+  };
   const server = createServer(async (req, res) => {
     const reply = (status: number, body: unknown, xml = false) => {
       res.writeHead(status, { 'content-type': xml ? 'text/xml' : 'application/json' });
@@ -175,7 +191,9 @@ export function createApp(config: Config, rephrase = rewrite) {
       if (Object.values(params).some(value => Array.isArray(value))) return reply(400, { error: 'duplicate form field' });
       if (typeof params.CallSid !== 'string' || !callSid.test(params.CallSid)) return reply(400, { error: 'valid CallSid required' });
       if (path === '/call-events') {
-        const key = createHash('sha256').update(JSON.stringify(Object.entries(params).sort())).digest('hex');
+        const key = createHash('sha256').update(
+          JSON.stringify(Object.entries(params).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+        ).digest('hex');
         return reply(200, { duplicate: !store.event('callback:' + key) });
       }
       const twiml = new twilio.twiml.VoiceResponse();
@@ -188,7 +206,7 @@ export function createApp(config: Config, rephrase = rewrite) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 16384 });
   const active = new Map<string, WebSocket>();
   server.on('upgrade', (req, socket, head) => {
-    if (req.url !== '/ws' || !valid(req, wsUrl, {})) {
+    if (req.url !== '/ws' || !validWs(req)) {
       socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
       return;
     }

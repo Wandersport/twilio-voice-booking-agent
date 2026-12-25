@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
-import { calendarTimestamp, serializeCalendar } from '../src/calendar.js';
+import { calendarTimestamp, parseAppointmentTimestamp, serializeCalendar } from '../src/calendar.js';
 import { createApp } from '../src/server.js';
 import { Store } from '../src/store.js';
 import type { Booking } from '../src/booking.js';
@@ -65,6 +65,33 @@ test('Madrid spring and autumn transitions use the offset of each appointment', 
 test('repeated local time during autumn overlap remains two distinct instants', () => {
   assert.equal(calendarTimestamp(new Date('2026-10-25T02:30:00+02:00')), '20261025T003000Z');
   assert.equal(calendarTimestamp(new Date('2026-10-25T02:30:00+01:00')), '20261025T013000Z');
+});
+
+test('Madrid DST spans, midnight UTC rollovers and leap boundaries parse accurately', () => {
+  const springStart = parseAppointmentTimestamp('2026-03-29T01:45:00+01:00')!;
+  const springEnd = parseAppointmentTimestamp('2026-03-29T03:15:00+02:00')!;
+  assert.equal(calendarTimestamp(springStart), '20260329T004500Z');
+  assert.equal(calendarTimestamp(springEnd), '20260329T011500Z');
+  assert.equal(springEnd.getTime() - springStart.getTime(), 30 * 60 * 1000);
+
+  const autumnStart = parseAppointmentTimestamp('2026-10-25T02:45:00+02:00')!;
+  const autumnEnd = parseAppointmentTimestamp('2026-10-25T02:15:00+01:00')!;
+  assert.equal(calendarTimestamp(autumnStart), '20261025T004500Z');
+  assert.equal(calendarTimestamp(autumnEnd), '20261025T011500Z');
+  assert.equal(autumnEnd.getTime() - autumnStart.getTime(), 30 * 60 * 1000);
+
+  for (const [raw, expected] of [
+    ['2026-03-29T00:30:00+01:00', '20260328T233000Z'],
+    ['2026-10-25T00:30:00+02:00', '20261024T223000Z'],
+    ['2027-01-01T00:15:00+01:00', '20261231T231500Z'],
+    ['2028-02-29T09:00:00+01:00', '20280229T080000Z'],
+    ['2026-03-29t09:00:00.000000000z', '20260329T090000Z']
+  ]) {
+    const parsed = parseAppointmentTimestamp(raw);
+    assert.ok(parsed, raw);
+    assert.equal(calendarTimestamp(parsed), expected);
+  }
+  assert.equal(parseAppointmentTimestamp('2100-02-29T09:00:00+01:00'), undefined);
 });
 
 test('invalid and subsecond-only appointments cannot be confirmed', t => {
