@@ -41,6 +41,7 @@ For a real deployment, inject the following environment variables through your h
 | ENABLE_REAL_DEMO_CALLS | Explicit true to enable real outbound calls with a configured SID, defaults to dry run |
 | DB_PATH | Persistent SQLite file path, defaults to booking.sqlite |
 | PORT | HTTP listening port, defaults to 3000 |
+| HOST | Optional bind address. Use 127.0.0.1 for a local tunnel |
 | SERVICE_ZIPS | Comma separated five digit ZIP codes, defaults to 10001,10002 |
 | CRM_URL | Optional HTTPS downstream webhook |
 | CRM_TOKEN | Optional downstream bearer token |
@@ -119,40 +120,18 @@ Complete an English or Spanish call and select **Download calendar (.ics)** once
 the simulated CRM accepts the booking. If delivery is queued, restore the CRM and
 retry while that call is still current. The simulator creates the file locally.
 
-## Deployment and five minute preconfigured trial path
+## Deployment
 
-The trial lasts 30 days and is limited to verified recipients. Twilio documents 75 trial voice minutes, which does not establish that ConversationRelay is free. The account owner must accept any required AI terms and check Voice, ConversationRelay, provider and persistent hosting costs before enabling services. Stop if fees apply without separate authorization. See the [Twilio trial guide](https://www.twilio.com/docs/usage/tutorials/how-to-use-your-free-trial-account) and [ConversationRelay onboarding](https://www.twilio.com/docs/voice/conversationrelay/onboarding).
-
-From the repository root, install dependencies and prepare a local environment:
-
-```sh
-npm ci
-npm test
-cp .env.example .env
-```
-
-Set PUBLIC_URL, TWILIO_AUTH_TOKEN, RETRY_TOKEN and TRIGGER_TOKEN in the private environment file using the appropriate configured values. Generate independent operator and trigger tokens with `openssl rand -hex 32`. On Node 22.13+ or 24, start locally with:
-
-```sh
-npm run build
-node --env-file=.env dist/src/server.js
-curl -fsS http://localhost:3000/health
-```
+Use the [live call runbook](LIVE-CALL-RUNBOOK.md) for the local dry preflight,
+the loopback tunnel workflow and trial eligibility. Twilio documents that its
+Voice trial strips ConversationRelay from TwiML, so verify eligibility and
+cost before attempting a live test. [Twilio Voice trial limitations](https://www.twilio.com/docs/usage/trials/try-out-voice)
 
 For hosting, use the included Dockerfile, Render blueprint or Fly configuration. Both managed hosting options can incur fees, including persistent storage. Check pricing first and stop at fees until authorized. Do not horizontally scale the service.
 
 - Render. Create a Blueprint from this repository's render.yaml, set the requested environment values, confirm one instance with a persistent disk at /data, and set PUBLIC_URL to its assigned HTTPS origin.
 - Fly. With an already configured Fly CLI and existing authorized app, replace the placeholder app name in fly.toml. After confirming costs and authorization, create one volume in the configured region using `fly volumes create booking_data --size 1 --region iad`. Configure private environment values using the Fly secrets interface. Deploy with `fly deploy --ha=false`, verify exactly one machine with `fly status`, and ensure PUBLIC_URL matches the assigned HTTPS origin. Keep the machine running during review.
 - Local Docker. After checking that the required image and dependencies are available, build with `docker build -t voice-booking .` and run with `docker run --rm --env-file .env -e DB_PATH=/data/booking.sqlite -v voice-booking-data:/data -p 3000:3000 voice-booking`. Provide TLS termination and WebSocket forwarding for external access.
-
-Once an authorized trial account, number, recipient verification, AI terms acceptance, deployed HTTPS/WSS origin and CRM are already configured, allow approximately five minutes for this smoke test:
-
-1. Check `GET /health` on the deployed HTTPS origin. In the Twilio number's Voice configuration, set incoming POST webhook to `PUBLIC_URL/incoming-call` and status callback to `PUBLIC_URL/call-events`. Confirm ConversationRelay onboarding is complete.
-2. Keep ENABLE_REAL_DEMO_CALLS=false and configure only explicitly consenting, verified E.164 recipients in CONSENTING_VERIFIED_RECIPIENTS. Run the authenticated trigger example below and expect dry-run.
-3. Only after owner authorization and cost confirmation, set TWILIO_ACCOUNT_SID and TWILIO_FROM_NUMBER, set ENABLE_REAL_DEMO_CALLS=true and restart. Use a fresh idempotency key for one approved call to the verified recipient. Expect accepted. Review the Twilio call record if the response is unknown.
-4. Complete the bilingual intake using the verified phone. Switch languages mid-call, interrupt a prompt, then confirm the record in the downstream queue. Disable real outbound calls after the smoke test.
-
-The five minute estimate excludes account registration, verification, provisioning, terms acceptance and deployment. The local automated suite makes no real calls.
 
 ## Outbound demo trigger
 

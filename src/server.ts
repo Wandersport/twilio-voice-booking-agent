@@ -253,5 +253,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     realCalls: process.env.ENABLE_REAL_DEMO_CALLS === 'true',
     crmUrl: process.env.CRM_URL, crmToken: process.env.CRM_TOKEN
   });
-  app.server.listen(Number(process.env.PORT ?? 3000));
+  app.server.listen(Number(process.env.PORT ?? 3000), process.env.HOST);
 }
