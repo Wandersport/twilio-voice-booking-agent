@@ -36,38 +36,36 @@ ConversationRelay onboarding and any applicable terms before using it.
 
 ## Start an inbound demonstration
 
-1. Confirm the local dry run passes and the owner already has an ngrok agent
-   configured on the free plan. Use the assigned development domain with full
-   traffic capture disabled. In one terminal, open a foreground tunnel with
-   this command. Use the same port for the app and tunnel.
-
-   ```sh
-   ngrok http "http://127.0.0.1:${PORT:-3000}" --inspect=false
-   ```
-
-   Use ngrok's HTTPS forwarding origin, with no route suffix, for `PUBLIC_URL`.
-   The HTTPS endpoint also forwards WebSocket upgrades.
+1. Confirm the local checks above pass and the owner already has ngrok v3
+   installed on `PATH` and configured on the free plan. Confirm the assigned
+   `ngrok-free.app` or `ngrok-free.dev` development domain and disable full
+   traffic capture in the ngrok dashboard. Set `PUBLIC_URL` to that exact
+   HTTPS origin with no route suffix or explicit port. The HTTPS endpoint also
+   forwards WebSocket upgrades.
    [ngrok free plan limits](https://ngrok.com/docs/pricing-limits/free-plan-limits)
    [ngrok HTTP endpoints](https://ngrok.com/docs/gateway/endpoints/http)
    [Traffic capture settings](https://ngrok.com/docs/gateway/security-dev-productivity/what-data-ngrok-can-see)
 
-2. In a separate shell, privately inject `TWILIO_AUTH_TOKEN` from the eligible
+2. In the launch shell, privately inject `TWILIO_AUTH_TOKEN` from the eligible
    Twilio account and generate independent `RETRY_TOKEN` and `SCHEDULER_TOKEN`
    values with `openssl rand -hex 32`. Keep tokens out of commands you type,
-   shell history, logs and repository files. Set `PUBLIC_URL` to the tunnel
-   origin. Leave the outbound trigger, account SID, caller ID, recipient list,
-   CRM and LLM settings unset. The default `DB_PATH` is `booking.sqlite`. Use a
-   private writable path if setting it explicitly. Set `SERVICE_ZIPS` if needed.
-   Launch with one command from the project root.
+   shell history, logs and repository files. Leave the outbound trigger,
+   account SID, caller ID, recipient list, CRM and LLM settings unset. Leave
+   `HOST` unset or set it to `127.0.0.1`. Use a free local `PORT` (default
+   `3000`) and a private writable `DB_PATH` (default `booking.sqlite`). Set
+   `SERVICE_ZIPS` if needed. After confirming eligibility and zero cost above,
+   explicitly opt in to starting the app and tunnel together from the project
+   root with the build produced by `npm test`.
 
    ```sh
-   (export HOST=127.0.0.1 ENABLE_REAL_DEMO_CALLS=false LLM_ENABLED=false
-    npm run build && node scripts/preflight-twilio.mjs --check-env && npm start)
+   node scripts/live-inbound.mjs --start-ngrok
    ```
 
-   The environment check validates the inbound configuration format offline.
-   Check the app locally with `curl -fsS "http://127.0.0.1:${PORT:-3000}/health"`
-   and verify the same health response through the HTTPS origin.
+   The launcher validates configuration offline and starts the app on
+   `127.0.0.1` before ngrok can expose it. It passes the exact assigned origin
+   to ngrok, disables tunnel inspection and keeps app tokens out of the ngrok
+   environment. Keep the command in the foreground. Verify `{"ok":true}` at
+   `/health` through the HTTPS origin before changing any Twilio routing.
 
 3. After eligibility and cost checks pass, configure the eligible Twilio
    number's Voice webhook to POST to `PUBLIC_URL/incoming-call`. If configuring
@@ -80,5 +78,6 @@ ConversationRelay onboarding and any applicable terms before using it.
 4. To check a calendar from an authorized completed test intake, use the
    scheduler confirmation and download flow in the [README](README.md#confirmed-booking-calendar-api).
    Keep the returned capability private and send it as a bearer header. When
-   finished, remove the temporary Twilio routing, stop the foreground app and
-   tunnel, and clear the private shell environment.
+   finished, remove the temporary Twilio routing, press Ctrl+C in the launch
+   shell to stop both the tunnel and app, and clear the private shell
+   environment. If ngrok exits, the launcher closes the app automatically.

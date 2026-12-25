@@ -2,19 +2,20 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { Agent, request } from 'node:http';
 import { isIP } from 'node:net';
+import { pathToFileURL } from 'node:url';
 
 const loopback = '127.0.0.1';
 const publicUrl = 'https://voice.example.test';
 const timeout = 3000;
 const bearer = token => ({ authorization: 'Bearer ' + token });
 
-class PreflightError extends Error {}
+export class PreflightError extends Error {}
 
 function requireCheck(condition, message) {
   if (!condition) throw new PreflightError(message);
 }
 
-function checkEnvironment(env) {
+export function checkEnvironment(env) {
   const origin = URL.parse(env.PUBLIC_URL ?? '');
   requireCheck(origin && /^https:\/\/[a-z\d.-]+(?::\d+)?\/?$/i.test(env.PUBLIC_URL) &&
     origin.port !== '0' && !isIP(origin.hostname) &&
@@ -210,11 +211,13 @@ async function main(args) {
   console.log('Dry preflight passed. Loopback webhooks, TwiML, WSS signing and protected ICS download verified.');
 }
 
-try {
-  await main(process.argv.slice(2));
-} catch (error) {
-  const hint = error?.code === 'ERR_MODULE_NOT_FOUND' ? 'Install dependencies and run npm run build first.'
-    : 'Loopback smoke failed (' + (error?.name === 'AbortError' ? 'timeout' : 'unexpected error') + ').';
-  console.error('Twilio preflight failed. ' + (error instanceof PreflightError ? error.message : hint));
-  process.exitCode = 1;
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    await main(process.argv.slice(2));
+  } catch (error) {
+    const hint = error?.code === 'ERR_MODULE_NOT_FOUND' ? 'Install dependencies and run npm run build first.'
+      : 'Loopback smoke failed (' + (error?.name === 'AbortError' ? 'timeout' : 'unexpected error') + ').';
+    console.error('Twilio preflight failed. ' + (error instanceof PreflightError ? error.message : hint));
+    process.exitCode = 1;
+  }
 }

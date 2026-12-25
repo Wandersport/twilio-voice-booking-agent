@@ -241,17 +241,20 @@ export function createApp(config: Config, rephrase = rewrite) {
   });
   return { server, store, wss };
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const app = createApp({
-    publicUrl: process.env.PUBLIC_URL ?? '', authToken: process.env.TWILIO_AUTH_TOKEN ?? '',
-    retryToken: process.env.RETRY_TOKEN ?? '', database: process.env.DB_PATH ?? 'booking.sqlite',
-    area: new Set((process.env.SERVICE_ZIPS ?? '10001,10002').split(',').map(s => s.trim())),
-    triggerToken: process.env.TRIGGER_TOKEN,
-    schedulerToken: process.env.SCHEDULER_TOKEN,
-    verifiedRecipients: new Set((process.env.CONSENTING_VERIFIED_RECIPIENTS ?? '').split(',').map(s => s.trim()).filter(Boolean)),
-    accountSid: process.env.TWILIO_ACCOUNT_SID, from: process.env.TWILIO_FROM_NUMBER,
-    realCalls: process.env.ENABLE_REAL_DEMO_CALLS === 'true',
-    crmUrl: process.env.CRM_URL, crmToken: process.env.CRM_TOKEN
+export function createAppFromEnv(env: NodeJS.ProcessEnv) {
+  return createApp({
+    publicUrl: env.PUBLIC_URL ?? '', authToken: env.TWILIO_AUTH_TOKEN ?? '',
+    retryToken: env.RETRY_TOKEN ?? '', database: env.DB_PATH ?? 'booking.sqlite',
+    area: new Set((env.SERVICE_ZIPS ?? '10001,10002').split(',').map(s => s.trim())),
+    triggerToken: env.TRIGGER_TOKEN,
+    schedulerToken: env.SCHEDULER_TOKEN,
+    verifiedRecipients: new Set((env.CONSENTING_VERIFIED_RECIPIENTS ?? '').split(',').map(s => s.trim()).filter(Boolean)),
+    accountSid: env.TWILIO_ACCOUNT_SID, from: env.TWILIO_FROM_NUMBER,
+    realCalls: env.ENABLE_REAL_DEMO_CALLS === 'true',
+    crmUrl: env.CRM_URL, crmToken: env.CRM_TOKEN
   });
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const app = createAppFromEnv(process.env);
   app.server.listen(Number(process.env.PORT ?? 3000), process.env.HOST);
 }
